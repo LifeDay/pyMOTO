@@ -95,6 +95,81 @@ class TestAssembleGeneral:
         npt.assert_equal(A.indices, B.indices)
         npt.assert_allclose(A.data, B.data, rtol=1e-14)
 
+    @staticmethod
+    def _assert_same_as_direct(domain, matrix_type, ndof1, ndof2, bc=None):
+        """ Reused sparsity must give the same matrix as direct assembly """
+        rng = np.random.default_rng(1)
+        ne = domain.elemnodes
+        el_mat = rng.random((ndof1 * ne, ndof2 * ne))
+        x = rng.random(domain.nel)
+        kwargs = dict(bc=bc, bcdiagval=1.5, matrix_type=matrix_type)
+        A = pym.AssembleGeneral(domain, el_mat, reuse_sparsity=True, **kwargs)(x)
+        B = pym.AssembleGeneral(domain, el_mat, reuse_sparsity=False, **kwargs)(x)
+        assert isinstance(A, matrix_type)
+        assert A.has_canonical_format
+        npt.assert_allclose(A.toarray(), B.toarray(), rtol=1e-14)
+
+    @pytest.mark.parametrize('matrix_type', [sps.csr_matrix, sps.csc_matrix])
+    @pytest.mark.parametrize('ndof1, ndof2', [(1, 1), (2, 2), (2, 3)])
+    @pytest.mark.parametrize('nelx', [1, 3])
+    @pytest.mark.parametrize('use_bc', [False, True])
+    def test_reuse_sparsity_periodic(self, matrix_type, ndof1, ndof2, nelx, use_bc):
+        """ Periodic in x: the right nodes are the left nodes. With one element in x, elements repeat nodes """
+        class PeriodicDomain(pym.VoxelDomain):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                right = self.conn % (self.nelx + 1) == self.nelx
+                self.conn[right] -= self.nelx
+
+        if use_bc and ndof1 != ndof2:
+            pytest.skip("Boundary conditions need a square matrix")
+        domain = PeriodicDomain(nelx, 2)
+        # Dofs of node 0. Some right-side nodes are referenced by no element, so they cannot be constrained.
+        bc = np.arange(ndof1) if use_bc else None
+        self._assert_same_as_direct(domain, matrix_type, ndof1, ndof2, bc=bc)
+
+    @pytest.mark.parametrize('matrix_type', [sps.csr_matrix, sps.csc_matrix])
+    @pytest.mark.parametrize('dtype', [np.int32, np.uint32, np.uint64, np.int64])
+    @pytest.mark.parametrize('dof_major', [False, True])
+    def test_reuse_sparsity_conn_dtype(self, matrix_type, dtype, dof_major):
+        """ Connectivity of other integer types """
+        class TypedDomain(pym.VoxelDomain):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.conn = self.conn.astype(dtype)
+
+            def get_dofconnectivity(self, ndof):
+                if dof_major:
+                    dc = np.hstack([self.conn + d * self.nnodes for d in range(ndof)])
+                else:
+                    dc = super().get_dofconnectivity(ndof)
+                return dc.astype(dtype)
+
+        self._assert_same_as_direct(TypedDomain(3, 2), matrix_type, 2, 2, bc=np.array([0, 5]))
+
+    @pytest.mark.parametrize('matrix_type', [sps.csr_matrix, sps.csc_matrix])
+    @pytest.mark.parametrize('conn_kind', ['missing', 'list', '1d', 'float', 'wrong_shape'])
+    def test_reuse_sparsity_duck_domain(self, matrix_type, conn_kind):
+        """ Domains with a missing or unusable `conn` attribute fall back to the per-dof pattern """
+        vox = pym.VoxelDomain(3, 2)
+
+        class DuckDomain:
+            elemnodes, nnodes, nel = vox.elemnodes, vox.nnodes, vox.nel
+
+            def get_dofconnectivity(self, ndof):
+                return vox.get_dofconnectivity(ndof)
+
+        domain = DuckDomain()
+        if conn_kind == 'list':
+            domain.conn = vox.conn.tolist()
+        elif conn_kind == '1d':
+            domain.conn = vox.conn.ravel()
+        elif conn_kind == 'float':
+            domain.conn = vox.conn.astype(float)
+        elif conn_kind == 'wrong_shape':
+            domain.conn = vox.conn[:-1]
+        self._assert_same_as_direct(domain, matrix_type, 2, 2, bc=np.array([0, 5]))
+
     @pytest.mark.parametrize('nmat, ndof1, ndof2', [(1, 2, 3), (2, 2, 2), (3, 3, 1)])
     def test_matrix_shapes(self, ndof1, ndof2, nmat):
         el_mat = [np.random.rand(ndof1 * 4 * ndof2 * 4).reshape((ndof1 * 4, ndof2 * 4)) for _ in range(nmat)]

@@ -134,9 +134,11 @@ class AssembleGeneral(Module):
                 # with all (#dofs/el)^2 entries of every element.
                 nel, nnod = self.dofconn_row.shape[0], domain.elemnodes
                 conn = getattr(domain, 'conn', None)
-                node_based = conn is not None and all(
+                conn = None if conn is None else np.asarray(conn)
+                node_based = (conn is not None and conn.shape == (nel, nnod)
+                              and np.issubdtype(conn.dtype, np.integer) and all(
                     np.array_equal(dc.reshape(nel, nnod, nd), conn[:, :, None] * nd + np.arange(nd))
-                    for dc, nd in ((self.dofconn_row, self.mdof), (self.dofconn_col, self.ndof)))
+                    for dc, nd in ((self.dofconn_row, self.mdof), (self.dofconn_col, self.ndof))))
                 if node_based:  # Dof numbers are node * #dofs/node + dof
                     row_conn, col_conn = conn, conn
                     nrow_nodes, ncol_nodes = domain.nnodes, domain.nnodes
@@ -303,9 +305,12 @@ def _block_sparsity(maj_conn, n_maj, b_maj, mnr_conn, n_mnr, b_mnr):
           node ``i`` and ``j`` of element ``e`` is at data index
           ``el_start[e, i, j] + dmaj * el_stride[e, i, j] + dmnr``
     """
+    # Signed 64-bit integers: other types (e.g. uint64 or float) do not mix with int64 into an integer key
+    maj_conn = np.asarray(maj_conn).astype(np.int64, copy=False)
+    mnr_conn = np.asarray(mnr_conn).astype(np.int64, copy=False)
     nel = maj_conn.shape[0]
     shape = (nel, maj_conn.shape[1], mnr_conn.shape[1])
-    keys = maj_conn.astype(np.int64)[:, :, None] * n_mnr + mnr_conn[:, None, :]
+    keys = maj_conn[:, :, None] * n_mnr + mnr_conn[:, None, :]
     keys, inv = np.unique(keys.ravel(), return_inverse=True)  # Sorted unique node pairs (nnz_nodes, )
     nod_maj, nod_mnr = np.divmod(keys, n_mnr)
     del keys
