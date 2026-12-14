@@ -60,6 +60,41 @@ class TestAssembleGeneral:
         sAsum = MatrixSum()(sA)
         pym.finite_difference(s_x, sAsum, test_fn=fd_testfn)
 
+    @pytest.mark.parametrize('matrix_type', [sps.csr_matrix, sps.csc_matrix])
+    @pytest.mark.parametrize('ndof1, ndof2, use_bc', [(1, 1, False), (2, 2, True), (3, 3, True), (2, 3, False),
+                                                      (3, 1, False)])
+    @pytest.mark.parametrize('shape', [(4, 3), (3, 2, 2)])
+    @pytest.mark.parametrize('dof_major', [False, True])
+    def test_reuse_sparsity(self, matrix_type, ndof1, ndof2, use_bc, shape, dof_major):
+        """ The reused sparsity pattern must give the same matrix as direct assembly, in canonical format """
+        class DofMajorDomain(pym.VoxelDomain):
+            """ Dof numbering (dof * #nodes + node) instead of (node * #dofs + dof) """
+            def get_dofconnectivity(self, ndof):
+                return np.hstack([self.conn + d * self.nnodes for d in range(ndof)])
+
+        domain = (DofMajorDomain if dof_major else pym.VoxelDomain)(*shape)
+        rng = np.random.default_rng(0)
+        ne = domain.elemnodes
+        el_mat = [rng.random((ndof1 * ne, ndof2 * ne)), rng.random((ndof1 * ne, ndof2 * ne))]
+        x = [rng.random(domain.nel), rng.random(domain.nel)]
+        bc = np.array([0, 3, 7, ndof1 * domain.nnodes - 1]) if use_bc else None
+
+        kwargs = dict(bc=bc, bcdiagval=1.5, matrix_type=matrix_type)
+        A = pym.AssembleGeneral(domain, el_mat, reuse_sparsity=True, **kwargs)(*x)
+        B = pym.AssembleGeneral(domain, el_mat, reuse_sparsity=False, **kwargs)(*x)
+        assert isinstance(A, matrix_type)
+        assert A.shape == B.shape == (ndof1 * domain.nnodes, ndof2 * domain.nnodes)
+        assert A.has_canonical_format
+
+        B = matrix_type(B)
+        B.sum_duplicates()
+        if use_bc:  # Direct assembly drops the zero entries in constrained rows and columns
+            A.eliminate_zeros()
+            B.eliminate_zeros()
+        npt.assert_equal(A.indptr, B.indptr)
+        npt.assert_equal(A.indices, B.indices)
+        npt.assert_allclose(A.data, B.data, rtol=1e-14)
+
     @pytest.mark.parametrize('nmat, ndof1, ndof2', [(1, 2, 3), (2, 2, 2), (3, 3, 1)])
     def test_matrix_shapes(self, ndof1, ndof2, nmat):
         el_mat = [np.random.rand(ndof1 * 4 * ndof2 * 4).reshape((ndof1 * 4, ndof2 * 4)) for _ in range(nmat)]
