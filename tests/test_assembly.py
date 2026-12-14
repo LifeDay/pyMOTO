@@ -148,7 +148,7 @@ class TestAssembleGeneral:
         self._assert_same_as_direct(TypedDomain(3, 2), matrix_type, 2, 2, bc=np.array([0, 5]))
 
     @pytest.mark.parametrize('matrix_type', [sps.csr_matrix, sps.csc_matrix])
-    @pytest.mark.parametrize('conn_kind', ['missing', 'list', '1d', 'float', 'wrong_shape'])
+    @pytest.mark.parametrize('conn_kind', ['missing', 'list', '1d', 'float', 'wrong_shape', 'ragged', 'uint64_nnodes'])
     def test_reuse_sparsity_duck_domain(self, matrix_type, conn_kind):
         """ Domains with a missing or unusable `conn` attribute fall back to the per-dof pattern """
         vox = pym.VoxelDomain(3, 2)
@@ -168,7 +168,21 @@ class TestAssembleGeneral:
             domain.conn = vox.conn.astype(float)
         elif conn_kind == 'wrong_shape':
             domain.conn = vox.conn[:-1]
+        elif conn_kind == 'ragged':
+            domain.conn = [[0, 1], [2]]
+        elif conn_kind == 'uint64_nnodes':
+            domain.conn = vox.conn
+            domain.nnodes = np.uint64(vox.nnodes)
         self._assert_same_as_direct(domain, matrix_type, 2, 2, bc=np.array([0, 5]))
+
+    @pytest.mark.parametrize('matrix_type', [sps.csr_matrix, sps.csc_matrix])
+    def test_reuse_sparsity_index_arrays_shared(self, matrix_type):
+        """ The stored indptr and indices have the index type scipy uses, so they are not copied on every call """
+        domain = pym.VoxelDomain(3, 2, 2)
+        m = pym.AssembleStiffness(domain, matrix_type=matrix_type)
+        A = m(np.ones(domain.nel))
+        assert np.shares_memory(A.indices, m.indices)
+        assert np.shares_memory(A.indptr, m.indptr)
 
     @pytest.mark.parametrize('nmat, ndof1, ndof2', [(1, 2, 3), (2, 2, 2), (3, 3, 1)])
     def test_matrix_shapes(self, ndof1, ndof2, nmat):

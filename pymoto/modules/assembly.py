@@ -79,8 +79,8 @@ class AssembleGeneral(Module):
                     f"Element matrices must be the same shape {self.elmat[i].shape} != {self.elmat[0].shape}")
         # Matrix size
         is_square = self.mdof == self.ndof
-        self.m = self.mdof * domain.nnodes  # Rows
-        self.n = self.ndof * domain.nnodes  # Cols
+        self.m = self.mdof * int(domain.nnodes)  # Rows
+        self.n = self.ndof * int(domain.nnodes)  # Cols
         self.nel = domain.nel
 
         # Determine BC diagonal value
@@ -134,7 +134,10 @@ class AssembleGeneral(Module):
                 # with all (#dofs/el)^2 entries of every element.
                 nel, nnod = self.dofconn_row.shape[0], domain.elemnodes
                 conn = getattr(domain, 'conn', None)
-                conn = None if conn is None else np.asarray(conn)
+                try:
+                    conn = None if conn is None else np.asarray(conn)
+                except (ValueError, TypeError):  # E.g. a ragged list
+                    conn = None
                 node_based = (conn is not None and conn.shape == (nel, nnod)
                               and np.issubdtype(conn.dtype, np.integer) and all(
                     np.array_equal(dc.reshape(nel, nnod, nd), conn[:, :, None] * nd + np.arange(nd))
@@ -306,6 +309,7 @@ def _block_sparsity(maj_conn, n_maj, b_maj, mnr_conn, n_mnr, b_mnr):
           ``el_start[e, i, j] + dmaj * el_stride[e, i, j] + dmnr``
     """
     # Signed 64-bit integers: other types (e.g. uint64 or float) do not mix with int64 into an integer key
+    n_maj, n_mnr = int(n_maj), int(n_mnr)
     maj_conn = np.asarray(maj_conn).astype(np.int64, copy=False)
     mnr_conn = np.asarray(mnr_conn).astype(np.int64, copy=False)
     nel = maj_conn.shape[0]
@@ -320,8 +324,12 @@ def _block_sparsity(maj_conn, n_maj, b_maj, mnr_conn, n_mnr, b_mnr):
     nod_ptr = np.zeros(n_maj + 1, dtype=np.int64)
     np.cumsum(count, out=nod_ptr[1:])
 
+    # Index type: int32 when it fits, the same choice scipy makes, so that scipy does not copy indptr and indices
+    nnz = int(nod_ptr[-1]) * b_maj * b_mnr
+    idx_type = np.int32 if max(nnz, n_maj * b_maj, n_mnr * b_mnr) <= np.iinfo(np.int32).max else np.int64
+
     # Dof-level pattern: dof row (k, d) has the same column nodes as node row k, each expanded to b_mnr dofs
-    indptr = np.zeros(n_maj * b_maj + 1, dtype=int)
+    indptr = np.zeros(n_maj * b_maj + 1, dtype=idx_type)
     np.cumsum(np.repeat(count * b_mnr, b_maj), out=indptr[1:])
 
     # Data index of dof (0, 0) of each node-pair block and the length of the dof rows
@@ -329,7 +337,7 @@ def _block_sparsity(maj_conn, n_maj, b_maj, mnr_conn, n_mnr, b_mnr):
     stride = count[nod_maj] * b_mnr
     del nod_maj
 
-    indices = np.empty(nod_ptr[-1] * b_maj * b_mnr, dtype=int)
+    indices = np.empty(nnz, dtype=idx_type)
     for dmaj in range(b_maj):
         for dmnr in range(b_mnr):
             indices[start + dmaj * stride + dmnr] = nod_mnr * b_mnr + dmnr
